@@ -4,6 +4,7 @@ package js
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -91,9 +92,14 @@ func ImportListWithBatching(db *bun.DB, topPackages []string) error {
 
 			err := UpdatePackagesBatch(db, packageBatch)
 			if err != nil {
-				log.Printf("⚠️  Batch %d/%d failed, falling back to individual processing: %v", batchNumber, numBatches, err)
-				// Fall back to individual processing for this batch
-				for _, pkg := range packageBatch {
+				// Retry only the packages the batch missed, or all of them if it failed to store.
+				retry := packageBatch
+				var missed *tools.MissedPackages
+				if errors.As(err, &missed) {
+					retry = missed.Names
+				}
+				log.Printf("⚠️  Batch %d/%d failed, retrying %d packages one at a time: %v", batchNumber, numBatches, len(retry), err)
+				for _, pkg := range retry {
 					if err := UpdatePackage(db, pkg); err != nil {
 						failedMu.Lock()
 						failed = append(failed, fmt.Errorf("%s: %w", pkg, err))
@@ -316,18 +322,22 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 	}()
 
 	var packagesToUpdate []knowledge.Package
+	var missed tools.MissedPackages
 	for result := range results {
 		if result.err != nil {
 			log.Printf("Error downloading JavaScript package %s: %v", result.name, result.err)
+			missed.Add(result.name, result.err)
 			continue
 		}
-		if result.pack.Name != "" {
-			packagesToUpdate = append(packagesToUpdate, result.pack)
+		if result.pack.Name == "" {
+			missed.Add(result.name, errors.New("registry returned a package without a name"))
+			continue
 		}
+		packagesToUpdate = append(packagesToUpdate, result.pack)
 	}
 
 	if len(packagesToUpdate) == 0 {
-		return nil
+		return missed.Err()
 	}
 
 	// Phase 3-5: Database transaction with batch upserts
@@ -446,7 +456,7 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 		return fmt.Errorf("batch database operation failed: %w", err)
 	}
 
-	return nil
+	return missed.Err()
 }
 
 // isPreviewVersion checks if a version string represents a preview/prerelease version
