@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CodeClarityCE/service-knowledge/src/utilities/tools"
 	"github.com/sirupsen/logrus"
 )
 
@@ -116,7 +117,7 @@ func downloadPackagistWithRetry(packageName string, retryCount int) (*PackagistP
 	if resp.StatusCode != 200 {
 		switch resp.StatusCode {
 		case 404:
-			return nil, fmt.Errorf("package not found: %s", packageName)
+			return nil, fmt.Errorf("%w: %s", tools.ErrPackageNotFound, packageName)
 		case 429:
 			if retryCount >= 3 {
 				return nil, fmt.Errorf("rate limited after %d retries: %s", retryCount, packageName)

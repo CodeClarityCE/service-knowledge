@@ -71,7 +71,7 @@ func ImportListWithBatching(db *bun.DB, topPackages []string) error {
 	var totalProcessed atomic.Int64
 	// Packages the one-at-a-time fallback could not store either.
 	var failedMu sync.Mutex
-	var failed []error
+	unimported := &tools.UnimportedPackages{Language: "PHP", Total: len(topPackages)}
 
 	// Process packages in batches
 	numBatches := (len(topPackages) + batchSize - 1) / batchSize
@@ -102,7 +102,7 @@ func ImportListWithBatching(db *bun.DB, topPackages []string) error {
 				for _, pkg := range retry {
 					if err := UpdatePackage(db, pkg); err != nil {
 						failedMu.Lock()
-						failed = append(failed, fmt.Errorf("%s: %w", pkg, err))
+						unimported.Add(pkg, err)
 						failedMu.Unlock()
 					}
 				}
@@ -124,10 +124,7 @@ func ImportListWithBatching(db *bun.DB, topPackages []string) error {
 			duration, packagesPerSec)
 	}
 
-	if len(failed) > 0 {
-		return fmt.Errorf("%d of %d PHP packages were not imported, the first: %w", len(failed), len(topPackages), failed[0])
-	}
-	return nil
+	return unimported.Err()
 }
 
 // ImportTopPackages imports top PHP packages from a predefined list
