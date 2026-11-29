@@ -91,6 +91,10 @@ func TestAnEmptyRegistryDocumentFailsTheImport(t *testing.T) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
+	var unimported *tools.UnimportedPackages
+	if !errors.As(err, &unimported) || len(unimported.Failed) != 1 || len(unimported.NotFound) != 0 {
+		t.Errorf("an empty document must count as not fetched, got %v", err)
+	}
 	// The batch and the one-at-a-time retry each try every attempt.
 	if *requests != 2*downloadAttempts {
 		t.Errorf("registry got %d requests, want %d", *requests, 2*downloadAttempts)
