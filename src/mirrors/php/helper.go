@@ -15,6 +15,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// packagistURL is the Packagist v2 metadata endpoint; tests point it at a fake registry.
+var packagistURL = "https://repo.packagist.org/p2/"
+
 // Shared HTTP client with connection pooling and timeout
 var httpClient = &http.Client{
 	Timeout: 30 * time.Second,
@@ -100,7 +103,7 @@ func downloadPackagist(packageName string) (*PackagistPackage, error) {
 func downloadPackagistWithRetry(packageName string, retryCount int) (*PackagistPackage, error) {
 	packageName = strings.TrimSpace(packageName)
 
-	apiUrl := fmt.Sprintf("https://repo.packagist.org/p2/%s.json", url.QueryEscape(packageName))
+	apiUrl := fmt.Sprintf("%s%s.json", packagistURL, url.QueryEscape(packageName))
 
 	req, err := http.NewRequest("GET", apiUrl, nil)
 	if err != nil {

@@ -226,17 +226,16 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 	var cachedPackages []knowledge.Package
 	err := db.NewSelect().
 		Model(&cachedPackages).
-		Column("name", "time").
+		Column("name", "fetched_at").
 		Where("name IN (?) AND language = ?", bun.List(packageNames), "php").
 		Scan(ctx)
 	if err != nil {
 		log.Printf("Cache check query failed, downloading all: %v", err)
 	}
 
-	recentCutoff := time.Now().Add(-4 * time.Hour)
 	skipSet := make(map[string]bool, len(cachedPackages))
 	for _, p := range cachedPackages {
-		if p.Time.After(recentCutoff) {
+		if tools.FetchedRecently(p) {
 			skipSet[p.Name] = true
 		}
 	}
@@ -316,6 +315,7 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 				Set("homepage = EXCLUDED.homepage").
 				Set("latest_version = EXCLUDED.latest_version").
 				Set("\"time\" = EXCLUDED.\"time\"").
+				Set("fetched_at = EXCLUDED.fetched_at").
 				Set("keywords = EXCLUDED.keywords").
 				Set("source = EXCLUDED.source").
 				Set("license = EXCLUDED.license").
@@ -423,9 +423,7 @@ func UpdatePackage(db *bun.DB, name string) error {
 	var existingPackage knowledge.Package
 	err := db.NewSelect().Model(&existingPackage).Where("name = ? AND language = ?", name, "php").Scan(context.Background())
 	if err == nil {
-		// Check if the package was updated in the last 4 hours
-		if existingPackage.Time.After(time.Now().Add(-4 * time.Hour)) {
-			// Skip package update if true
+		if tools.FetchedRecently(existingPackage) {
 			return nil
 		}
 	}
@@ -458,7 +456,7 @@ func convertPackagistToKnowledge(packagist *PackagistPackage) knowledge.Package 
 		Description: packagist.Package.Description,
 		Homepage:    packagist.Package.Homepage,
 		Keywords:    packagist.Package.Keywords,
-		Time:        time.Now(),
+		FetchedAt:   time.Now(),
 	}
 
 	// Find latest stable version
@@ -485,6 +483,7 @@ func convertPackagistToKnowledge(packagist *PackagistPackage) knowledge.Package 
 	}
 
 	pack.LatestVersion = latestVersion
+	pack.Time = latestTime
 
 	// Process versions
 	pack.Versions = make([]knowledge.Version, 0, len(packagist.Package.Versions))
