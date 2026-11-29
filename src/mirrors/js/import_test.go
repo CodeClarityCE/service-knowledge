@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CodeClarityCE/service-knowledge/src/utilities/tools"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 )
@@ -119,5 +120,39 @@ func TestDownloadDoesNotRetryAMissingPackage(t *testing.T) {
 	}
 	if *requests != 1 {
 		t.Errorf("registry got %d requests, want 1", *requests)
+	}
+}
+
+func TestAMissingPackageIsReportedAsNotFound(t *testing.T) {
+	_, done := countingRegistry(t, status(http.StatusNotFound))
+	defer done()
+	db := bun.NewDB(sql.OpenDB(refusingConnector{}), pgdialect.New())
+	defer func() { _ = db.Close() }()
+
+	err := ImportListWithBatching(db, []string{"no-such-package"})
+
+	var unimported *tools.UnimportedPackages
+	if !errors.As(err, &unimported) {
+		t.Fatalf("got %v, want *tools.UnimportedPackages", err)
+	}
+	if len(unimported.NotFound) != 1 || unimported.NotFound[0] != "no-such-package" || len(unimported.Failed) != 0 {
+		t.Errorf("got not found %v and failed %v, want only no-such-package not found", unimported.NotFound, unimported.Failed)
+	}
+}
+
+func TestAnUnreachableRegistryReportsThePackageAsNotFetched(t *testing.T) {
+	_, done := countingRegistry(t, status(http.StatusServiceUnavailable))
+	defer done()
+	db := bun.NewDB(sql.OpenDB(refusingConnector{}), pgdialect.New())
+	defer func() { _ = db.Close() }()
+
+	err := ImportListWithBatching(db, []string{"ms"})
+
+	var unimported *tools.UnimportedPackages
+	if !errors.As(err, &unimported) {
+		t.Fatalf("got %v, want *tools.UnimportedPackages", err)
+	}
+	if len(unimported.Failed) != 1 || unimported.Failed[0] != "ms" || len(unimported.NotFound) != 0 {
+		t.Errorf("got failed %v and not found %v, want only ms failed", unimported.Failed, unimported.NotFound)
 	}
 }

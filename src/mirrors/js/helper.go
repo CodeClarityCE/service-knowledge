@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CodeClarityCE/service-knowledge/src/utilities/tools"
 	"github.com/CodeClarityCE/service-knowledge/src/utilities/types"
 )
 
@@ -101,7 +102,7 @@ func downloadWithRetry(pack string, retryCount int) (types.Npm, error) {
 	if resp.StatusCode != 200 {
 		switch resp.StatusCode {
 		case 404:
-			return types.Npm{}, fmt.Errorf("package not found: %s (%s)", pack, resp.Status)
+			return types.Npm{}, fmt.Errorf("%w: %s (%s)", tools.ErrPackageNotFound, pack, resp.Status)
 		case 429:
 			if retryCount >= 3 {
 				return types.Npm{}, fmt.Errorf("rate limited after %d retries: %s", retryCount, pack)
