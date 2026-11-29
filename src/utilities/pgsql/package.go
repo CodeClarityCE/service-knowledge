@@ -329,6 +329,7 @@ func UpdatePackage(db *bun.DB, pack knowledge.Package) error {
 			Set("homepage = EXCLUDED.homepage").
 			Set("latest_version = EXCLUDED.latest_version").
 			Set("\"time\" = EXCLUDED.\"time\"").
+			Set("fetched_at = EXCLUDED.fetched_at").
 			Set("keywords = EXCLUDED.keywords").
 			Set("source = EXCLUDED.source").
 			Set("license = EXCLUDED.license").
