@@ -3,6 +3,7 @@ package php
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CodeClarityCE/service-knowledge/src/utilities/pgsql"
+	"github.com/CodeClarityCE/service-knowledge/src/utilities/tools"
 	"github.com/CodeClarityCE/service-knowledge/src/utilities/types"
 	knowledge "github.com/CodeClarityCE/utility-types/knowledge_db"
 	"github.com/google/uuid"
@@ -69,7 +71,7 @@ func ImportListWithBatching(db *bun.DB, topPackages []string) error {
 	var totalProcessed atomic.Int64
 	// Packages the one-at-a-time fallback could not store either.
 	var failedMu sync.Mutex
-	var failed []error
+	unimported := &tools.UnimportedPackages{Language: "PHP", Total: len(topPackages)}
 
 	// Process packages in batches
 	numBatches := (len(topPackages) + batchSize - 1) / batchSize
@@ -90,12 +92,17 @@ func ImportListWithBatching(db *bun.DB, topPackages []string) error {
 
 			err := UpdatePackagesBatch(db, packageBatch)
 			if err != nil {
-				log.Printf("⚠️  Batch %d/%d failed, falling back to individual processing: %v", batchNumber, numBatches, err)
-				// Fall back to individual processing for this batch
-				for _, pkg := range packageBatch {
+				// Retry only the packages the batch missed, or all of them if it failed to store.
+				retry := packageBatch
+				var missed *tools.MissedPackages
+				if errors.As(err, &missed) {
+					retry = missed.Names
+				}
+				log.Printf("⚠️  Batch %d/%d failed, retrying %d packages one at a time: %v", batchNumber, numBatches, len(retry), err)
+				for _, pkg := range retry {
 					if err := UpdatePackage(db, pkg); err != nil {
 						failedMu.Lock()
-						failed = append(failed, fmt.Errorf("%s: %w", pkg, err))
+						unimported.Add(pkg, err)
 						failedMu.Unlock()
 					}
 				}
@@ -117,10 +124,7 @@ func ImportListWithBatching(db *bun.DB, topPackages []string) error {
 			duration, packagesPerSec)
 	}
 
-	if len(failed) > 0 {
-		return fmt.Errorf("%d of %d PHP packages were not imported, the first: %w", len(failed), len(topPackages), failed[0])
-	}
-	return nil
+	return unimported.Err()
 }
 
 // ImportTopPackages imports top PHP packages from a predefined list
@@ -222,17 +226,16 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 	var cachedPackages []knowledge.Package
 	err := db.NewSelect().
 		Model(&cachedPackages).
-		Column("name", "time").
+		Column("name", "fetched_at").
 		Where("name IN (?) AND language = ?", bun.List(packageNames), "php").
 		Scan(ctx)
 	if err != nil {
 		log.Printf("Cache check query failed, downloading all: %v", err)
 	}
 
-	recentCutoff := time.Now().Add(-4 * time.Hour)
 	skipSet := make(map[string]bool, len(cachedPackages))
 	for _, p := range cachedPackages {
-		if p.Time.After(recentCutoff) {
+		if tools.FetchedRecently(p) {
 			skipSet[p.Name] = true
 		}
 	}
@@ -283,18 +286,22 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 	}()
 
 	var packagesToUpdate []knowledge.Package
+	var missed tools.MissedPackages
 	for result := range results {
 		if result.err != nil {
 			log.Printf("Error downloading PHP package %s: %v", result.name, result.err)
+			missed.Add(result.name, result.err)
 			continue
 		}
-		if result.pack.Name != "" {
-			packagesToUpdate = append(packagesToUpdate, result.pack)
+		if result.pack.Name == "" {
+			missed.Add(result.name, errors.New("registry returned a package without a name"))
+			continue
 		}
+		packagesToUpdate = append(packagesToUpdate, result.pack)
 	}
 
 	if len(packagesToUpdate) == 0 {
-		return nil
+		return missed.Err()
 	}
 
 	// Phase 3-5: Database transaction with batch upserts
@@ -308,6 +315,7 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 				Set("homepage = EXCLUDED.homepage").
 				Set("latest_version = EXCLUDED.latest_version").
 				Set("\"time\" = EXCLUDED.\"time\"").
+				Set("fetched_at = EXCLUDED.fetched_at").
 				Set("keywords = EXCLUDED.keywords").
 				Set("source = EXCLUDED.source").
 				Set("license = EXCLUDED.license").
@@ -406,7 +414,7 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 		return fmt.Errorf("batch database operation failed: %w", err)
 	}
 
-	return nil
+	return missed.Err()
 }
 
 // UpdatePackage updates a PHP package in the database
@@ -415,9 +423,7 @@ func UpdatePackage(db *bun.DB, name string) error {
 	var existingPackage knowledge.Package
 	err := db.NewSelect().Model(&existingPackage).Where("name = ? AND language = ?", name, "php").Scan(context.Background())
 	if err == nil {
-		// Check if the package was updated in the last 4 hours
-		if existingPackage.Time.After(time.Now().Add(-4 * time.Hour)) {
-			// Skip package update if true
+		if tools.FetchedRecently(existingPackage) {
 			return nil
 		}
 	}
@@ -450,7 +456,7 @@ func convertPackagistToKnowledge(packagist *PackagistPackage) knowledge.Package 
 		Description: packagist.Package.Description,
 		Homepage:    packagist.Package.Homepage,
 		Keywords:    packagist.Package.Keywords,
-		Time:        time.Now(),
+		FetchedAt:   time.Now(),
 	}
 
 	// Find latest stable version
@@ -477,6 +483,7 @@ func convertPackagistToKnowledge(packagist *PackagistPackage) knowledge.Package 
 	}
 
 	pack.LatestVersion = latestVersion
+	pack.Time = latestTime
 
 	// Process versions
 	pack.Versions = make([]knowledge.Version, 0, len(packagist.Package.Versions))

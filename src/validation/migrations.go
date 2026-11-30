@@ -5,6 +5,7 @@ package validation
 var (
 	ExpectedKnowledgeMigrations = []string{
 		"CreateKnowledgeBetaBaseline1796200000000",
+		"AddPackageFetchedAt1796472000000",
 	}
 	ExpectedConfigMigrations = []string{
 		"CreateConfigBetaBaseline1796200000000",

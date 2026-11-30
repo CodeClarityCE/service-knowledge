@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"time"
+
 	"github.com/CodeClarityCE/service-knowledge/src/utilities/types"
 	knowledge "github.com/CodeClarityCE/utility-types/knowledge_db"
 )
@@ -19,6 +21,7 @@ func CreatePackageInfoNpm(result types.Npm) knowledge.Package {
 	pack.LatestVersion = types.GetLatestVersion(result.Versions)
 	pack.Versions = types.ConvertNpmVersion(result)
 	pack.Time = result.Time[pack.LatestVersion]
+	pack.FetchedAt = time.Now()
 
 	// Repository can be a string or a map
 	if result.Repository != nil {

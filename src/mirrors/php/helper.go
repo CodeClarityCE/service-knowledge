@@ -11,8 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CodeClarityCE/service-knowledge/src/utilities/tools"
 	"github.com/sirupsen/logrus"
 )
+
+// packagistURL is the Packagist v2 metadata endpoint; tests point it at a fake registry.
+var packagistURL = "https://repo.packagist.org/p2/"
 
 // Shared HTTP client with connection pooling and timeout
 var httpClient = &http.Client{
@@ -99,7 +103,7 @@ func downloadPackagist(packageName string) (*PackagistPackage, error) {
 func downloadPackagistWithRetry(packageName string, retryCount int) (*PackagistPackage, error) {
 	packageName = strings.TrimSpace(packageName)
 
-	apiUrl := fmt.Sprintf("https://repo.packagist.org/p2/%s.json", url.QueryEscape(packageName))
+	apiUrl := fmt.Sprintf("%s%s.json", packagistURL, url.QueryEscape(packageName))
 
 	req, err := http.NewRequest("GET", apiUrl, nil)
 	if err != nil {
@@ -116,7 +120,7 @@ func downloadPackagistWithRetry(packageName string, retryCount int) (*PackagistP
 	if resp.StatusCode != 200 {
 		switch resp.StatusCode {
 		case 404:
-			return nil, fmt.Errorf("package not found: %s", packageName)
+			return nil, fmt.Errorf("%w: %s", tools.ErrPackageNotFound, packageName)
 		case 429:
 			if retryCount >= 3 {
 				return nil, fmt.Errorf("rate limited after %d retries: %s", retryCount, packageName)
