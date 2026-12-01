@@ -39,6 +39,23 @@ type NpmVersion struct {
 	BundledDependencies  any               `json:"bundledDependencies"`
 	OptionalDependencies any               `json:"optionalDependencies"`
 	Deprecated           any               `json:"deprecated"`
+	Scripts              map[string]any    `json:"scripts"`
+}
+
+// VersionInstallScriptKey is the version extra key that says whether the version declares an install script.
+const VersionInstallScriptKey = "has_install_script"
+
+// installScripts are the lifecycle scripts npm runs when it installs a package.
+var installScripts = []string{"preinstall", "install", "postinstall"}
+
+// HasInstallScript reports whether the version declares a non-empty preinstall, install or postinstall script.
+func HasInstallScript(version NpmVersion) bool {
+	for _, name := range installScripts {
+		if script, ok := version.Scripts[name].(string); ok && strings.TrimSpace(script) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 type LicenseNpm struct {
@@ -117,16 +134,17 @@ func ConvertNpmVersion(npm Npm) []knowledge.Version {
 		}
 
 		version.Extra = map[string]any{
-			"Engines":              npm.Versions[key].Engines,
-			"Author":               author,
-			"Dist":                 npm.Versions[key].Dist,
-			"PeerDependencies":     npm.Versions[key].PeerDependencies,
-			"BundleDependencies":   npm.Versions[key].BundleDependencies,
-			"BundledDependencies":  npm.Versions[key].BundledDependencies,
-			"PeerDependenciesMeta": npm.Versions[key].PeerDependenciesMeta,
-			"OptionalDependencies": npm.Versions[key].OptionalDependencies,
-			"Deprecated":           npm.Versions[key].Deprecated,
-			"Time":                 npm.Time[key],
+			"Engines":               npm.Versions[key].Engines,
+			"Author":                author,
+			"Dist":                  npm.Versions[key].Dist,
+			"PeerDependencies":      npm.Versions[key].PeerDependencies,
+			"BundleDependencies":    npm.Versions[key].BundleDependencies,
+			"BundledDependencies":   npm.Versions[key].BundledDependencies,
+			"PeerDependenciesMeta":  npm.Versions[key].PeerDependenciesMeta,
+			"OptionalDependencies":  npm.Versions[key].OptionalDependencies,
+			"Deprecated":            npm.Versions[key].Deprecated,
+			"Time":                  npm.Time[key],
+			VersionInstallScriptKey: HasInstallScript(npm.Versions[key]),
 		}
 		if expr := NpmLicenseExpression(npm.Versions[key].License, npm.Versions[key].Licenses); expr != "" {
 			version.Extra[VersionLicenseKey] = expr

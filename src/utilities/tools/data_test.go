@@ -70,3 +70,25 @@ func TestNpmPackageLicenseReadsTheObjectForm(t *testing.T) {
 		t.Errorf("package license = %q, want ISC", pack.License)
 	}
 }
+
+func TestNpmVersionsRecordWhetherTheyDeclareAnInstallScript(t *testing.T) {
+	pack := CreatePackageInfoNpm(packument(t, `{
+		"name": "native",
+		"versions": {
+			"1.0.0": {"version": "1.0.0"},
+			"1.1.0": {"version": "1.1.0", "scripts": {"test": "jest", "prepare": "tsc"}},
+			"2.0.0": {"version": "2.0.0", "scripts": {"preinstall": "node check.js"}},
+			"2.1.0": {"version": "2.1.0", "scripts": {"install": "node-gyp rebuild"}},
+			"2.2.0": {"version": "2.2.0", "scripts": {"postinstall": "node setup.js"}},
+			"2.3.0": {"version": "2.3.0", "scripts": {"postinstall": ""}}
+		}
+	}`))
+	want := map[string]bool{
+		"1.0.0": false, "1.1.0": false, "2.0.0": true, "2.1.0": true, "2.2.0": true, "2.3.0": false,
+	}
+	for _, v := range pack.Versions {
+		if got := v.Extra[types.VersionInstallScriptKey]; got != want[v.Version] {
+			t.Errorf("%s install script = %v, want %v", v.Version, got, want[v.Version])
+		}
+	}
+}
