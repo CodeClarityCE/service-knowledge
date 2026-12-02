@@ -25,10 +25,10 @@ func TestNpmVersionKeepsGitHeadInExtra(t *testing.T) {
 		extras[v.Version] = v.Extra
 	}
 
-	if got := extras["1.3.0"]["git_head"]; got != "2fca6157b6fe2f6c8e3d6a2b4e5f1c0d9a8b7c6d" {
+	if got := extras["1.3.0"][VersionGitHeadKey]; got != "2fca6157b6fe2f6c8e3d6a2b4e5f1c0d9a8b7c6d" {
 		t.Errorf("1.3.0 git_head = %v, want the registry gitHead", got)
 	}
-	if got, ok := extras["1.0.0"]["git_head"]; ok {
+	if got, ok := extras["1.0.0"][VersionGitHeadKey]; ok {
 		t.Errorf("1.0.0 has git_head %v, want no key", got)
 	}
 }
