@@ -40,10 +40,14 @@ type NpmVersion struct {
 	OptionalDependencies any               `json:"optionalDependencies"`
 	Deprecated           any               `json:"deprecated"`
 	Scripts              map[string]any    `json:"scripts"`
+	GitHead              string            `json:"gitHead"`
 }
 
 // VersionInstallScriptKey is the version extra key that says whether the version declares an install script.
 const VersionInstallScriptKey = "has_install_script"
+
+// VersionGitHeadKey is the version extra key holding the commit npm recorded at publish time.
+const VersionGitHeadKey = "git_head"
 
 // installScripts are the lifecycle scripts npm runs when it installs a package.
 var installScripts = []string{"preinstall", "install", "postinstall"}
@@ -148,6 +152,9 @@ func ConvertNpmVersion(npm Npm) []knowledge.Version {
 		}
 		if expr := NpmLicenseExpression(npm.Versions[key].License, npm.Versions[key].Licenses); expr != "" {
 			version.Extra[VersionLicenseKey] = expr
+		}
+		if gitHead := npm.Versions[key].GitHead; gitHead != "" {
+			version.Extra[VersionGitHeadKey] = gitHead
 		}
 		versions = append(versions, version)
 	}
