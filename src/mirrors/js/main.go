@@ -224,14 +224,15 @@ func UpdatePackage(db *bun.DB, name string) error {
 	}
 
 	// Get package
-	result, err := download(name)
+	doc, err := download(name)
 	if err != nil {
 		log.Println(err)
 		return err
 	}
+	defer budget.Release(doc.reserved)
 
 	// Create package
-	pack := tools.CreatePackageInfoNpm(result)
+	pack := tools.CreatePackageInfoNpm(doc.Npm)
 
 	err = pgsql.UpdatePackage(db, pack)
 	if err != nil {
@@ -283,9 +284,10 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 
 	// Phase 2: Concurrent HTTP downloads
 	type packageResult struct {
-		name string
-		pack knowledge.Package
-		err  error
+		name   string
+		pack   knowledge.Package
+		stored bool
+		err    error
 	}
 
 	results := make(chan packageResult, len(toDownload))
@@ -299,14 +301,20 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			result, err := download(name)
+			doc, err := download(name)
 			if err != nil {
 				results <- packageResult{name: name, err: err}
 				return
 			}
+			defer budget.Release(doc.reserved)
 
-			pack := tools.CreatePackageInfoNpm(result)
-			results <- packageResult{name: name, pack: pack, err: nil}
+			pack := tools.CreatePackageInfoNpm(doc.Npm)
+			// A large package is stored now, under its reservation, instead of waiting for the batch.
+			if doc.reserved > firstReservation && pack.Name != "" {
+				results <- packageResult{name: name, err: storePackages(ctx, db, []knowledge.Package{pack}), stored: true}
+				return
+			}
+			results <- packageResult{name: name, pack: pack}
 		}(pkgName)
 	}
 
@@ -319,8 +327,11 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 	var missed tools.MissedPackages
 	for result := range results {
 		if result.err != nil {
-			log.Printf("Error downloading JavaScript package %s: %v", result.name, result.err)
+			log.Printf("Error importing JavaScript package %s: %v", result.name, result.err)
 			missed.Add(result.name, result.err)
+			continue
+		}
+		if result.stored {
 			continue
 		}
 		if result.pack.Name == "" {
@@ -334,8 +345,17 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 		return missed.Err()
 	}
 
+	if err := storePackages(ctx, db, packagesToUpdate); err != nil {
+		return err
+	}
+
+	return missed.Err()
+}
+
+// storePackages upserts packages and their versions in one transaction.
+func storePackages(ctx context.Context, db *bun.DB, packagesToUpdate []knowledge.Package) error {
 	// Phase 3-5: Database transaction with batch upserts
-	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// Phase 3: Batch upsert all packages using ON CONFLICT
 		for i := range packagesToUpdate {
 			_, err := tx.NewInsert().
@@ -374,53 +394,23 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 		}
 
 		pkgIdMap := make(map[string]uuid.UUID, len(pkgsWithIds))
-		packageIDs := make([]uuid.UUID, 0, len(pkgsWithIds))
 		for _, p := range pkgsWithIds {
 			pkgIdMap[p.Name] = p.Id
-			packageIDs = append(packageIDs, p.Id)
 		}
 
-		// Phase 4: Batch load all existing versions
-		var existingVersions []knowledge.Version
-		if len(packageIDs) > 0 {
-			err = tx.NewSelect().
-				Model(&existingVersions).
-				Where("package_id IN (?)", bun.List(packageIDs)).
-				Scan(ctx)
-			if err != nil {
-				return fmt.Errorf("failed to batch load versions: %w", err)
-			}
-		}
-
-		// Build O(1) lookup map: packageID -> versionString -> true
-		existingVersionSet := make(map[uuid.UUID]map[string]bool)
-		for _, v := range existingVersions {
-			if existingVersionSet[v.PackageID] == nil {
-				existingVersionSet[v.PackageID] = make(map[string]bool)
-			}
-			existingVersionSet[v.PackageID][v.Version] = true
-		}
-
-		// Classify versions as new or existing
+		// Phase 4: Collect the versions to store
 		var allVersions []knowledge.Version
 		for _, pack := range packagesToUpdate {
 			pkgId, ok := pkgIdMap[pack.Name]
 			if !ok {
 				continue
 			}
-			existingVers := existingVersionSet[pkgId]
-
 			for _, version := range pack.Versions {
 				if isPreviewVersion(version.Version) {
 					continue
 				}
 				version.PackageID = pkgId
 				allVersions = append(allVersions, version)
-				// Track new versions for potential notifications
-				if existingVers == nil || !existingVers[version.Version] {
-					// This is a new version (will be inserted by upsert)
-					_ = version // tracked implicitly in allVersions
-				}
 			}
 		}
 
@@ -451,7 +441,7 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 		return fmt.Errorf("batch database operation failed: %w", err)
 	}
 
-	return missed.Err()
+	return nil
 }
 
 // isPreviewVersion checks if a version string represents a preview/prerelease version
