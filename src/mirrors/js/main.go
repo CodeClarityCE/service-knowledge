@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,6 @@ import (
 	"github.com/CodeClarityCE/service-knowledge/src/utilities/pgsql"
 	"github.com/CodeClarityCE/service-knowledge/src/utilities/tools"
 	knowledge "github.com/CodeClarityCE/utility-types/knowledge_db"
-	"github.com/google/uuid"
 	"github.com/schollz/progressbar/v3"
 	"github.com/uptrace/bun"
 )
@@ -50,6 +50,9 @@ func ImportList(db *bun.DB, topPackages []string) error {
 	wg.Wait()
 	return nil
 }
+
+// versionsPerInsert bounds the size of one insert statement, which holds a second copy of its rows.
+const versionsPerInsert = 50
 
 // ImportListWithBatching imports a list of JavaScript packages using batch processing for improved performance
 func ImportListWithBatching(db *bun.DB, topPackages []string) error {
@@ -92,7 +95,7 @@ func ImportListWithBatching(db *bun.DB, topPackages []string) error {
 
 			err := UpdatePackagesBatch(db, packageBatch)
 			if err != nil {
-				// Retry only the packages the batch missed, or all of them if it failed to store.
+				// Retry only the packages the batch missed.
 				retry := packageBatch
 				var missed *tools.MissedPackages
 				if errors.As(err, &missed) {
@@ -282,12 +285,10 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 		return nil
 	}
 
-	// Phase 2: Concurrent HTTP downloads
+	// Phase 2: Download and store each package
 	type packageResult struct {
-		name   string
-		pack   knowledge.Package
-		stored bool
-		err    error
+		name string
+		err  error
 	}
 
 	results := make(chan packageResult, len(toDownload))
@@ -301,20 +302,7 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			doc, err := download(name)
-			if err != nil {
-				results <- packageResult{name: name, err: err}
-				return
-			}
-			defer budget.Release(doc.reserved)
-
-			pack := tools.CreatePackageInfoNpm(doc.Npm)
-			// A large package is stored now, under its reservation, instead of waiting for the batch.
-			if doc.reserved > firstReservation && pack.Name != "" {
-				results <- packageResult{name: name, err: storePackages(ctx, db, []knowledge.Package{pack}), stored: true}
-				return
-			}
-			results <- packageResult{name: name, pack: pack}
+			results <- packageResult{name: name, err: importPackage(ctx, db, name)}
 		}(pkgName)
 	}
 
@@ -323,124 +311,74 @@ func UpdatePackagesBatch(db *bun.DB, packageNames []string) error {
 		close(results)
 	}()
 
-	var packagesToUpdate []knowledge.Package
 	var missed tools.MissedPackages
 	for result := range results {
 		if result.err != nil {
 			log.Printf("Error importing JavaScript package %s: %v", result.name, result.err)
 			missed.Add(result.name, result.err)
-			continue
 		}
-		if result.stored {
-			continue
-		}
-		if result.pack.Name == "" {
-			missed.Add(result.name, errors.New("registry returned a package without a name"))
-			continue
-		}
-		packagesToUpdate = append(packagesToUpdate, result.pack)
-	}
-
-	if len(packagesToUpdate) == 0 {
-		return missed.Err()
-	}
-
-	if err := storePackages(ctx, db, packagesToUpdate); err != nil {
-		return err
 	}
 
 	return missed.Err()
 }
 
-// storePackages upserts packages and their versions in one transaction.
-func storePackages(ctx context.Context, db *bun.DB, packagesToUpdate []knowledge.Package) error {
-	// Phase 3-5: Database transaction with batch upserts
+// importPackage downloads one package and stores it before it gives its reservation back.
+// Waiting for a connection here is safe: no transaction waits for the budget.
+func importPackage(ctx context.Context, db *bun.DB, name string) error {
+	doc, err := download(name)
+	if err != nil {
+		return err
+	}
+	defer budget.Release(doc.reserved)
+	return storePackage(ctx, db, tools.CreatePackageInfoNpm(doc.Npm))
+}
+
+// storePackage upserts a package and its versions in one transaction.
+func storePackage(ctx context.Context, db *bun.DB, pack knowledge.Package) error {
 	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		// Phase 3: Batch upsert all packages using ON CONFLICT
-		for i := range packagesToUpdate {
+		_, err := tx.NewInsert().
+			Model(&pack).
+			On("CONFLICT (name, language) DO UPDATE").
+			Set("description = EXCLUDED.description").
+			Set("homepage = EXCLUDED.homepage").
+			Set("latest_version = EXCLUDED.latest_version").
+			Set("\"time\" = EXCLUDED.\"time\"").
+			Set("fetched_at = EXCLUDED.fetched_at").
+			Set("keywords = EXCLUDED.keywords").
+			Set("source = EXCLUDED.source").
+			Set("license = EXCLUDED.license").
+			Set("licenses = EXCLUDED.licenses").
+			Set("extra = EXCLUDED.extra").
+			Returning("id").
+			Exec(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to upsert package: %w", err)
+		}
+
+		versions := slices.DeleteFunc(pack.Versions, func(v knowledge.Version) bool { return isPreviewVersion(v.Version) })
+		for i := range versions {
+			versions[i].PackageID = pack.Id
+		}
+
+		for chunk := range slices.Chunk(versions, versionsPerInsert) {
 			_, err := tx.NewInsert().
-				Model(&packagesToUpdate[i]).
-				On("CONFLICT (name, language) DO UPDATE").
-				Set("description = EXCLUDED.description").
-				Set("homepage = EXCLUDED.homepage").
-				Set("latest_version = EXCLUDED.latest_version").
-				Set("\"time\" = EXCLUDED.\"time\"").
-				Set("fetched_at = EXCLUDED.fetched_at").
-				Set("keywords = EXCLUDED.keywords").
-				Set("source = EXCLUDED.source").
-				Set("license = EXCLUDED.license").
-				Set("licenses = EXCLUDED.licenses").
+				Model(&chunk).
+				On("CONFLICT (package_id, version) DO UPDATE").
+				Set("dependencies = EXCLUDED.dependencies").
+				Set("dev_dependencies = EXCLUDED.dev_dependencies").
 				Set("extra = EXCLUDED.extra").
+				Set("updated_at = NOW()").
 				Exec(ctx)
 			if err != nil {
-				return fmt.Errorf("failed to upsert package %s: %w", packagesToUpdate[i].Name, err)
-			}
-		}
-
-		// Batch fetch all package IDs
-		names := make([]string, len(packagesToUpdate))
-		for i, p := range packagesToUpdate {
-			names[i] = p.Name
-		}
-
-		var pkgsWithIds []knowledge.Package
-		err := tx.NewSelect().
-			Model(&pkgsWithIds).
-			Column("id", "name").
-			Where("name IN (?) AND language = ?", bun.List(names), "javascript").
-			Scan(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to fetch package IDs: %w", err)
-		}
-
-		pkgIdMap := make(map[string]uuid.UUID, len(pkgsWithIds))
-		for _, p := range pkgsWithIds {
-			pkgIdMap[p.Name] = p.Id
-		}
-
-		// Phase 4: Collect the versions to store
-		var allVersions []knowledge.Version
-		for _, pack := range packagesToUpdate {
-			pkgId, ok := pkgIdMap[pack.Name]
-			if !ok {
-				continue
-			}
-			for _, version := range pack.Versions {
-				if isPreviewVersion(version.Version) {
-					continue
-				}
-				version.PackageID = pkgId
-				allVersions = append(allVersions, version)
-			}
-		}
-
-		// Phase 5: Batch upsert all versions using ON CONFLICT
-		if len(allVersions) > 0 {
-			const chunkSize = 500
-			for i := 0; i < len(allVersions); i += chunkSize {
-				end := min(i+chunkSize, len(allVersions))
-				chunk := allVersions[i:end]
-				_, err := tx.NewInsert().
-					Model(&chunk).
-					On("CONFLICT (package_id, version) DO UPDATE").
-					Set("dependencies = EXCLUDED.dependencies").
-					Set("dev_dependencies = EXCLUDED.dev_dependencies").
-					Set("extra = EXCLUDED.extra").
-					Set("updated_at = NOW()").
-					Exec(ctx)
-				if err != nil {
-					return fmt.Errorf("failed to batch upsert versions: %w", err)
-				}
+				return fmt.Errorf("failed to upsert versions: %w", err)
 			}
 		}
 
 		return nil
 	})
-
 	if err != nil {
-		return fmt.Errorf("batch database operation failed: %w", err)
+		return fmt.Errorf("store package: %w", err)
 	}
-
 	return nil
 }
 

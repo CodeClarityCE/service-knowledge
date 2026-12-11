@@ -141,6 +141,24 @@ func TestDownloadRetriesACutOffLargeDocument(t *testing.T) {
 	}
 }
 
+func TestRateLimitsAreCountedAgainForALargerReservation(t *testing.T) {
+	rateLimitDelay = time.Millisecond
+	defer func() { rateLimitDelay = 30 * time.Second }()
+	limited, large := status(http.StatusTooManyRequests), body(sizedDocument("big", 2<<20))
+	requests, done := countingRegistry(t, limited, limited, limited, large, limited, large)
+	defer done()
+
+	doc, err := download("big")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget.Release(doc.reserved)
+	if doc.Name != "big" || *requests != 6 {
+		t.Errorf("got %q after %d requests, want big after 6", doc.Name, *requests)
+	}
+}
+
 func TestARateLimitedDownloadHoldsNothingWhileItWaits(t *testing.T) {
 	rateLimitDelay = 200 * time.Millisecond
 	defer func() { rateLimitDelay = 30 * time.Second }()
@@ -239,6 +257,75 @@ func TestABatchStoresPackagesOfEverySize(t *testing.T) {
 	requireFreeBudget(t)
 }
 
+func TestPackagesAreStoredBeforeTheBatchEnds(t *testing.T) {
+	db := testhelper.PackageDB(t)
+	documents := map[string]string{"small": leftPad, "large": sizedDocument("large", 1<<20), "last": sizedDocument("last", 1<<10)}
+	var early atomic.Int32
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.Trim(r.URL.Path, "/")
+		// The last package is served only once the other two are stored, or after a while.
+		for deadline := time.Now().Add(10 * time.Second); name == "last" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if stored, err := db.NewSelect().Model((*knowledge.Package)(nil)).Count(r.Context()); err == nil && stored == 2 {
+				early.Store(2)
+				break
+			}
+		}
+		_, _ = w.Write([]byte(documents[name]))
+	}))
+	defer registry.Close()
+	t.Setenv("NPM_URL", registry.URL+"/")
+
+	if err := UpdatePackagesBatch(db, []string{"small", "large", "last"}); err != nil {
+		t.Fatal(err)
+	}
+	if early.Load() != 2 {
+		t.Error("the downloaded packages were kept until the batch ended")
+	}
+}
+
+func TestBatchesShareOneConnectionWithoutBlocking(t *testing.T) {
+	sizes, names := mixedSizes()
+	for i := range 230 {
+		name := fmt.Sprintf("tiny-%d", i)
+		sizes[name] = 1 << 10
+		names = append(names, name)
+	}
+	sizedRegistry(t, sizes)
+	db := testhelper.PackageDB(t)
+	db.SetMaxOpenConns(1)
+
+	var err error
+	within(t, time.Minute, func() { err = ImportListWithBatching(db, names) })
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireFreeBudget(t)
+}
+
+func TestAPackageThatCannotBeStoredIsReported(t *testing.T) {
+	sizedRegistry(t, map[string]int{"good": 1 << 10, "bad": 1 << 10, "bad-large": 1 << 20})
+	db := testhelper.PackageDB(t)
+	if _, err := db.ExecContext(context.Background(), `ALTER TABLE package ADD CONSTRAINT refused CHECK (name NOT LIKE 'bad%')`); err != nil {
+		t.Fatal(err)
+	}
+
+	err := ImportListWithBatching(db, []string{"good", "bad", "bad-large"})
+
+	var unimported *tools.UnimportedPackages
+	if !errors.As(err, &unimported) {
+		t.Fatalf("got %v, want *tools.UnimportedPackages", err)
+	}
+	sort.Strings(unimported.Failed)
+	if !reflect.DeepEqual(unimported.Failed, []string{"bad", "bad-large"}) || len(unimported.NotFound) != 0 {
+		t.Errorf("got failed %v and not found %v, want bad and bad-large failed", unimported.Failed, unimported.NotFound)
+	}
+	if !strings.Contains(err.Error(), "refused") {
+		t.Errorf("error %q does not say why", err)
+	}
+	testhelper.StoredPackage(t, db, "good", "javascript")
+}
+
 func TestDecodingDoesNotBufferTheDocument(t *testing.T) {
 	document := strings.NewReader(sizedDocument("big", 20<<20))
 	var before, after runtime.MemStats
@@ -313,5 +400,22 @@ func TestDecodingMatchesUnmarshal(t *testing.T) {
 				t.Errorf("got  %+v\nwant %+v", storedFields(got), storedFields(want))
 			}
 		})
+	}
+}
+
+func TestSharedStringsAreBounded(t *testing.T) {
+	dependencies := map[string]string{}
+	for i := range maxSharedStrings {
+		dependencies[fmt.Sprintf("d%d", i)] = fmt.Sprintf("^1.%d.0", i)
+	}
+	seen := map[string]string{}
+
+	shared := shareStrings(dependencies, seen)
+
+	if !reflect.DeepEqual(shared, dependencies) {
+		t.Error("the copy differs from the dependencies")
+	}
+	if len(seen) > maxSharedStrings {
+		t.Errorf("the table holds %d strings, want at most %d", len(seen), maxSharedStrings)
 	}
 }

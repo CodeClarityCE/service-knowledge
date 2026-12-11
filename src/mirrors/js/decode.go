@@ -9,6 +9,9 @@ import (
 	"github.com/CodeClarityCE/service-knowledge/src/utilities/types"
 )
 
+// maxSharedStrings bounds the table of shared strings, which only costs memory when every string differs.
+const maxSharedStrings = 50_000
+
 // decodeDocument decodes one registry document as it arrives, with the rules of json.Unmarshal.
 // Legacy error reporting is off because it buffers and checks the whole document first.
 func decodeDocument(body io.Reader) (types.Npm, error) {
@@ -39,7 +42,9 @@ func shareStrings(dependencies map[string]string, seen map[string]string) map[st
 		if shared, ok := seen[s]; ok {
 			return shared
 		}
-		seen[s] = s
+		if len(seen) < maxSharedStrings {
+			seen[s] = s
+		}
 		return s
 	}
 	shared := make(map[string]string, len(dependencies))

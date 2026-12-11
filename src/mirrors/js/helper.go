@@ -81,6 +81,7 @@ func download(pack string) (document, error) {
 			return doc, nil
 		case errors.Is(err, errOutgrown):
 			reserve = largerReservation(reserve)
+			rateLimits = 0
 		case errors.Is(err, errRateLimited):
 			if rateLimits == maxRateLimits {
 				return document{}, fmt.Errorf("rate limited after %d retries: %s", rateLimits, pack)
