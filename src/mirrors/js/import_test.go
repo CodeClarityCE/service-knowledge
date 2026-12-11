@@ -110,6 +110,7 @@ func TestDownloadRetriesATransientFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer budget.Release(result.reserved)
 	if result.Name != "left-pad" || *requests != 3 {
 		t.Errorf("got %q after %d requests, want left-pad after 3", result.Name, *requests)
 	}
