@@ -62,6 +62,20 @@ func HasInstallScript(version NpmVersion) bool {
 	return false
 }
 
+// InstallScripts returns only the scripts HasInstallScript reads.
+func InstallScripts(scripts map[string]any) map[string]any {
+	var kept map[string]any
+	for _, name := range installScripts {
+		if script, ok := scripts[name]; ok {
+			if kept == nil {
+				kept = map[string]any{}
+			}
+			kept[name] = script
+		}
+	}
+	return kept
+}
+
 type LicenseNpm struct {
 	Type string `json:"type"`
 	Url  string `json:"url"`

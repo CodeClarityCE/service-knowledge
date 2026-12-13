@@ -5,13 +5,13 @@ import (
 	"fmt"
 )
 
-// MissedPackages collects the packages a batch import could not download.
+// MissedPackages collects the packages a batch import could not download or store.
 type MissedPackages struct {
 	Names []string
 	first error
 }
 
-// Add records a package that was not downloaded and why.
+// Add records a package that was not downloaded or stored and why.
 func (m *MissedPackages) Add(name string, err error) {
 	if m.first == nil {
 		m.first = fmt.Errorf("%s: %w", name, err)
@@ -20,7 +20,7 @@ func (m *MissedPackages) Add(name string, err error) {
 }
 
 func (m *MissedPackages) Error() string {
-	return fmt.Sprintf("%d packages were not downloaded, the first: %v", len(m.Names), m.first)
+	return fmt.Sprintf("%d packages were not imported, the first: %v", len(m.Names), m.first)
 }
 
 func (m *MissedPackages) Unwrap() error { return m.first }
