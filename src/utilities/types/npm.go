@@ -160,7 +160,7 @@ func ConvertNpmVersion(npm Npm) []knowledge.Version {
 			"BundledDependencies":   npm.Versions[key].BundledDependencies,
 			"PeerDependenciesMeta":  npm.Versions[key].PeerDependenciesMeta,
 			"OptionalDependencies":  npm.Versions[key].OptionalDependencies,
-			"Deprecated":            npm.Versions[key].Deprecated,
+			VersionDeprecatedKey:    npm.Versions[key].Deprecated,
 			"Time":                  npm.Time[key],
 			VersionInstallScriptKey: HasInstallScript(npm.Versions[key]),
 		}
