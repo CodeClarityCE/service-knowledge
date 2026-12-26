@@ -67,8 +67,9 @@ type PackagistVersionInfo struct {
 	Description        string            `json:"description"`
 	Keywords           []string          `json:"keywords"`
 	Homepage           string            `json:"homepage"`
-	Support            any               `json:"support"` // Can be map or string
-	Funding            any               `json:"funding"` // Can be string or []PackagistFunding
+	Support            any               `json:"support"`   // Can be map or string
+	Funding            any               `json:"funding"`   // Can be string or []PackagistFunding
+	Abandoned          any               `json:"abandoned"` // true, or the name of the package to use instead
 }
 
 type PackagistSource struct {
@@ -278,6 +279,21 @@ func NormalizeDependencies(deps any) map[string]string {
 	default:
 		return nil
 	}
+}
+
+// deprecation returns the message for a version of an abandoned package, or "" when it is not abandoned.
+func (v PackagistVersionInfo) deprecation() string {
+	switch abandoned := v.Abandoned.(type) {
+	case bool:
+		if abandoned {
+			return "This package is abandoned. No replacement was suggested."
+		}
+	case string:
+		if abandoned != "" {
+			return fmt.Sprintf("This package is abandoned. Use %s instead.", abandoned)
+		}
+	}
+	return ""
 }
 
 // NormalizeFunding converts various funding formats to a consistent structure

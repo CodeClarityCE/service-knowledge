@@ -514,6 +514,10 @@ func convertPackagistToKnowledge(packagist *PackagistPackage) knowledge.Package 
 			v.Extra[types.VersionLicenseKey] = expr
 		}
 
+		if message := info.deprecation(); message != "" {
+			v.Extra[types.VersionDeprecatedKey] = message
+		}
+
 		// Convert dependencies - normalize to handle flexible types
 		v.Dependencies = NormalizeDependencies(info.Require)
 		v.DevDependencies = NormalizeDependencies(info.RequireDev)
